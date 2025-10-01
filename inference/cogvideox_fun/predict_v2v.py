@@ -22,6 +22,7 @@ from diffusers import (
 from PIL import Image
 from einops import rearrange, repeat
 import av
+import yaml
 
 current_file_path = os.path.abspath(__file__)
 project_roots = [
@@ -454,7 +455,7 @@ def main():
                     _run_inference()
 
 
-def large_scale_inference(delivery_index=0):
+def large_scale_inference(dataset_name="troveo", ratio="0.1", delivery_index=0):
     parser = argparse.ArgumentParser(description="CogVideoX Config Runner")
     parser.add_argument(
         "--config", type=str, default="config/default_cogvideox.py", help="Path to the python config file"
@@ -476,36 +477,42 @@ def large_scale_inference(delivery_index=0):
 
     pp = pprint.PrettyPrinter(depth=4)
     pp.pprint(config.to_dict())
-    parquet_file_dict = {
-        # "0.3": "/data/local-node/mnt/mofs/segmentation_video/troveo_parquet/mask_coverage_dist_d1/0.3.parquet",
-        # "0.25": "/data/local-node/mnt/mofs/segmentation_video/troveo_parquet/mask_coverage_dist_d1/0.25.parquet",
-        # "0.2": "/data/local-node/mnt/mofs/segmentation_video/troveo_parquet/mask_overage_dist_d1/0.2.parquet",
-        # "0.15": "/data/local-node/mnt/mofs/segmentation_video/troveo_parquet/mask_coverage_dist_d1/0.15.parquet",
-        "0.1": "/data/local-node/mnt/mofs/segmentation_video/troveo_parquet/mask_coverage_dist_d1/0.1.parquet",
-        # "0.05": f"/data/local-node/mnt/mofs/segmentation_video/protege_parquet/mask_coverage_dist_d{delivery_index}/0.05.parquet",
-    }
-    output_dir_dict = {
-        "0.05": f"/data/local-node/mnt/mofs/segmentation_video/protege_video_omnimatte/mask_coverage_dist_d{delivery_index}/0.05/"
-    }
-
-    logger.add(
-        f"/data/local-node/mnt/mofs/segmentation_video/protege_video_omnimatte/mask_coverage_dist_d{delivery_index}/0.05_logs/{args.curr_thread:02d}_of_{args.total_thread:02d}.log"
-    )
-
-    dataset_name = "0.1"
-    parquet_file = parquet_file_dict[dataset_name]
-
-    config.experiment.save_path = output_dir_dict[dataset_name]
-    logger.add(
-        f"{Path(config.experiment.save_path).as_posix()}_logs/{args.curr_thread:02d}_of_{args.total_thread:02d}.log",
-        level="INFO",
-    )
+    with open(f"config/dataset.yaml", "r") as f:
+        dataset_config = yaml.load(f, Loader=yaml.FullLoader)
+    parquet_file = dataset_config[f"{dataset_name}_gold_parquet"][ratio][f"d{delivery_index}"]
+    output_dir = dataset_config[f"{dataset_name}_omnimatte_video"][ratio][f"d{delivery_index}"]
+    jsonl_file = f"{output_dir}.jsonl" # jsonl file for tracking the progress
+    
+    # Read existing progress from JSONL file
+    processed_indices = set()
+    if os.path.exists(jsonl_file):
+        with open(jsonl_file, "r") as f:
+            for line in f:
+                try:
+                    data = json.loads(line.strip())
+                    if "idx" in data:
+                        processed_indices.add(data["idx"])
+                except json.JSONDecodeError:
+                    continue
+        logger.info(f"Found {len(processed_indices)} already processed indices in {jsonl_file}")
+    else:
+        logger.info(f"No existing progress file found at {jsonl_file}")
+    
+    logger.add(f"{output_dir}_logs/{args.curr_thread:02d}_of_{args.total_thread:02d}.log", level="INFO")
+    logger.info(f"Parquet file: {parquet_file}")
+    logger.info(f"Output directory: {output_dir}")
 
     df = ddf.read_parquet(parquet_file).compute()
     logger.info(f"Dataset {dataset_name} has {len(df)} videos")
 
     index_list_curr_chunk = get_chunk(list(range(len(df))), args.total_thread, args.curr_thread)
-    logger.info(f"Thread {args.curr_thread} processing {len(index_list_curr_chunk)} partitions")
+    
+    # Remove already processed indices
+    original_count = len(index_list_curr_chunk)
+    index_list_curr_chunk = [idx for idx in index_list_curr_chunk if idx not in processed_indices]
+    skipped_count = original_count - len(index_list_curr_chunk)
+    
+    logger.info(f"Thread {args.curr_thread} processing {len(index_list_curr_chunk)} partitions (skipped {skipped_count} already processed)")
 
     pipeline, vae, generator = load_pipeline(config)
 
@@ -515,9 +522,8 @@ def large_scale_inference(delivery_index=0):
         mask_path_list = [f"{mask_path}/{k}.mp4" for k, v in mask_label_map.items()]
         input_video_path = df.iloc[data_index]["path"]
         background_prompt = df.iloc[data_index]["text_background"]
-        config.experiment.save_path = output_dir_dict[dataset_name] + f"/{Path(input_video_path).stem}"
-        if os.path.exists(config.experiment.save_path):
-            continue
+        config.experiment.save_path = output_dir + f"/{Path(input_video_path).stem}"
+
         logger.info(f"Processing video {idx} of {len(index_list_curr_chunk)}: data_index={data_index}")
 
         v = decord.VideoReader(input_video_path)
@@ -566,8 +572,17 @@ def large_scale_inference(delivery_index=0):
                     continue
             else:
                 _run_inference()
+            with open(jsonl_file, "a") as f:
+                f.write(json.dumps({"idx": data_index, "save_path": config.experiment.save_path}) + "\n")
 
 
 if __name__ == "__main__":
     #main()
-    large_scale_inference(delivery_index=0)
+    large_scale_inference(dataset_name="protege", ratio="0.05", delivery_index=2)
+    # large_scale_inference(dataset_name="protege", ratio="0.05", delivery_index=3)
+    # large_scale_inference(dataset_name="protege", ratio="0.05", delivery_index=4)
+    # large_scale_inference(dataset_name="protege", ratio="0.05", delivery_index=5)
+    # large_scale_inference(dataset_name="protege", ratio="0.05", delivery_index=6)
+    # large_scale_inference(dataset_name="protege", ratio="0.05", delivery_index=7)
+    # large_scale_inference(dataset_name="protege", ratio="0.05", delivery_index=8)
+    # large_scale_inference(dataset_name="protege", ratio="0.05", delivery_index=9)
