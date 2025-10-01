@@ -16,15 +16,21 @@ from PIL import Image
 import mediapy as media
 import skimage
 import matplotlib
+from IPython import embed
 
 from videox_fun.data.dataset_image_video import get_random_mask
+
+import os
+
+os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
 
 def filter_kwargs(cls, kwargs):
     sig = inspect.signature(cls.__init__)
-    valid_params = set(sig.parameters.keys()) - {'self', 'cls'}
+    valid_params = set(sig.parameters.keys()) - {"self", "cls"}
     filtered_kwargs = {k: v for k, v in kwargs.items() if k in valid_params}
     return filtered_kwargs
+
 
 def get_width_and_height_from_image_and_base_resolution(image, base_resolution):
     target_pixels = int(base_resolution) * int(base_resolution)
@@ -33,6 +39,7 @@ def get_width_and_height_from_image_and_base_resolution(image, base_resolution):
     width_slider = round(original_width * ratio)
     height_slider = round(original_height * ratio)
     return height_slider, width_slider
+
 
 def color_transfer(sc, dc):
     """
@@ -45,6 +52,9 @@ def color_transfer(sc, dc):
     Returns:
         numpy.ndarray: Transferred color distribution on the sc.
     """
+    print("=======" * 10)
+    print("I'm using color_transfer for post-processing")
+    print("=======" * 10)
 
     def get_mean_and_std(img):
         x_mean, x_std = cv2.meanStdDev(img)
@@ -62,7 +72,16 @@ def color_transfer(sc, dc):
     dst = cv2.cvtColor(cv2.convertScaleAbs(img_n), cv2.COLOR_LAB2RGB)
     return dst
 
-def save_videos_grid(videos: torch.Tensor, path: str, rescale=False, n_rows=6, fps=12, imageio_backend=True, color_transfer_post_process=False):
+
+def save_videos_grid(
+    videos: torch.Tensor,
+    path: str,
+    rescale=False,
+    n_rows=6,
+    fps=12,
+    imageio_backend=True,
+    color_transfer_post_process=False,
+):
     videos = rearrange(videos, "b c t h w -> t b c h w")
     outputs = []
     for x in videos:
@@ -80,16 +99,19 @@ def save_videos_grid(videos: torch.Tensor, path: str, rescale=False, n_rows=6, f
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if imageio_backend:
         if path.endswith("mp4"):
-            imageio.mimsave(path, outputs, fps=fps)
+            outputs = [np.array(f) if isinstance(f, Image.Image) else f for f in outputs]
+            imageio.mimsave(path, outputs, fps=fps, codec="libx264")
         else:
-            imageio.mimsave(path, outputs, duration=(1000 * 1/fps))
+            imageio.mimsave(path, outputs, duration=(1000 * 1 / fps))
     else:
         if path.endswith("mp4"):
-            path = path.replace('.mp4', '.gif')
-        outputs[0].save(path, format='GIF', append_images=outputs, save_all=True, duration=100, loop=0)
+            path = path.replace(".mp4", ".gif")
+        outputs[0].save(path, format="GIF", append_images=outputs, save_all=True, duration=100, loop=0)
 
 
-def save_inout_row(input_video, input_mask, output_video, video_path, fps=16, visualize_masked_video=False, visualize_error=True):
+def save_inout_row(
+    input_video, input_mask, output_video, video_path, fps=16, visualize_masked_video=False, visualize_error=True
+):
     input_video = rearrange(input_video[0], "c t h w -> t h w c")
     input_mask = rearrange(input_mask[0], "c t h w -> t h w c")
     input_mask = repeat(input_mask, "t h w c -> t h w (repeat c)", repeat=3)
@@ -100,7 +122,10 @@ def save_inout_row(input_video, input_mask, output_video, video_path, fps=16, vi
     input_mask = input_mask[:min_len]
     output_video = output_video[:min_len]
 
-    row = [input_video.cpu().numpy(), input_mask.cpu().numpy(),]
+    row = [
+        input_video.cpu().numpy(),
+        input_mask.cpu().numpy(),
+    ]
     if visualize_masked_video:
         row += [(input_mask * input_video).cpu().numpy()]
     row += [output_video.cpu().numpy()]
@@ -112,6 +137,12 @@ def save_inout_row(input_video, input_mask, output_video, video_path, fps=16, vi
 
     row = np.concatenate(row, 2)
     media.write_video(video_path, row, fps=fps)
+    # import imageio
+    # writer = imageio.get_writer(video_path, fps=fps, codec='libx264', ffmpeg_params=['-qp', '15'])
+    # row = (row*255.0).astype(np.uint8)
+    # for frame in row:
+    #     writer.append_data(frame)
+    # writer.close()
 
 
 def get_image_to_video_latent(validation_image_start, validation_image_end, video_length, sample_size):
@@ -135,31 +166,40 @@ def get_image_to_video_latent(validation_image_start, validation_image_end, vide
         if type(image_start) is list:
             clip_image = clip_image[0]
             start_video = torch.cat(
-                [torch.from_numpy(np.array(_image_start)).permute(2, 0, 1).unsqueeze(1).unsqueeze(0) for _image_start in image_start], 
-                dim=2
+                [
+                    torch.from_numpy(np.array(_image_start)).permute(2, 0, 1).unsqueeze(1).unsqueeze(0)
+                    for _image_start in image_start
+                ],
+                dim=2,
             )
             input_video = torch.tile(start_video[:, :, :1], [1, 1, video_length, 1, 1])
-            input_video[:, :, :len(image_start)] = start_video
-            
+            input_video[:, :, : len(image_start)] = start_video
+
             input_video_mask = torch.zeros_like(input_video[:, :1])
-            input_video_mask[:, :, len(image_start):] = 255
+            input_video_mask[:, :, len(image_start) :] = 255
         else:
             input_video = torch.tile(
-                torch.from_numpy(np.array(image_start)).permute(2, 0, 1).unsqueeze(1).unsqueeze(0), 
-                [1, 1, video_length, 1, 1]
+                torch.from_numpy(np.array(image_start)).permute(2, 0, 1).unsqueeze(1).unsqueeze(0),
+                [1, 1, video_length, 1, 1],
             )
             input_video_mask = torch.zeros_like(input_video[:, :1])
             input_video_mask[:, :, 1:] = 255
 
         if type(image_end) is list:
-            image_end = [_image_end.resize(image_start[0].size if type(image_start) is list else image_start.size) for _image_end in image_end]
+            image_end = [
+                _image_end.resize(image_start[0].size if type(image_start) is list else image_start.size)
+                for _image_end in image_end
+            ]
             end_video = torch.cat(
-                [torch.from_numpy(np.array(_image_end)).permute(2, 0, 1).unsqueeze(1).unsqueeze(0) for _image_end in image_end], 
-                dim=2
+                [
+                    torch.from_numpy(np.array(_image_end)).permute(2, 0, 1).unsqueeze(1).unsqueeze(0)
+                    for _image_end in image_end
+                ],
+                dim=2,
             )
-            input_video[:, :, -len(end_video):] = end_video
-            
-            input_video_mask[:, :, -len(image_end):] = 0
+            input_video[:, :, -len(end_video) :] = end_video
+
+            input_video_mask[:, :, -len(image_end) :] = 0
         else:
             image_end = image_end.resize(image_start[0].size if type(image_start) is list else image_start.size)
             input_video[:, :, -1:] = torch.from_numpy(np.array(image_end)).permute(2, 0, 1).unsqueeze(1).unsqueeze(0)
@@ -177,26 +217,36 @@ def get_image_to_video_latent(validation_image_start, validation_image_end, vide
             image_start = [_image_start.resize([sample_size[1], sample_size[0]]) for _image_start in image_start]
             clip_image = [_clip_image.resize([sample_size[1], sample_size[0]]) for _clip_image in clip_image]
         image_end = None
-        
+
         if type(image_start) is list:
             clip_image = clip_image[0]
             start_video = torch.cat(
-                [torch.from_numpy(np.array(_image_start)).permute(2, 0, 1).unsqueeze(1).unsqueeze(0) for _image_start in image_start], 
-                dim=2
+                [
+                    torch.from_numpy(np.array(_image_start)).permute(2, 0, 1).unsqueeze(1).unsqueeze(0)
+                    for _image_start in image_start
+                ],
+                dim=2,
             )
             input_video = torch.tile(start_video[:, :, :1], [1, 1, video_length, 1, 1])
-            input_video[:, :, :len(image_start)] = start_video
+            input_video[:, :, : len(image_start)] = start_video
             input_video = input_video / 255
-            
+
             input_video_mask = torch.zeros_like(input_video[:, :1])
-            input_video_mask[:, :, len(image_start):] = 255
+            input_video_mask[:, :, len(image_start) :] = 255
         else:
-            input_video = torch.tile(
-                torch.from_numpy(np.array(image_start)).permute(2, 0, 1).unsqueeze(1).unsqueeze(0), 
-                [1, 1, video_length, 1, 1]
-            ) / 255
+            input_video = (
+                torch.tile(
+                    torch.from_numpy(np.array(image_start)).permute(2, 0, 1).unsqueeze(1).unsqueeze(0),
+                    [1, 1, video_length, 1, 1],
+                )
+                / 255
+            )
             input_video_mask = torch.zeros_like(input_video[:, :1])
-            input_video_mask[:, :, 1:, ] = 255
+            input_video_mask[
+                :,
+                :,
+                1:,
+            ] = 255
     else:
         image_start = None
         image_end = None
@@ -208,9 +258,12 @@ def get_image_to_video_latent(validation_image_start, validation_image_end, vide
     del image_end
     gc.collect()
 
-    return  input_video, input_video_mask, clip_image
+    return input_video, input_video_mask, clip_image
 
-def get_video_to_video_latent(input_video_path, video_length, sample_size, fps=None, validation_video_mask=None, ref_image=None):
+
+def get_video_to_video_latent(
+    input_video_path, video_length, sample_size, fps=None, validation_video_mask=None, ref_image=None
+):
     if isinstance(input_video_path, str):
         input_video = media.read_video(input_video_path)
     else:
@@ -218,26 +271,34 @@ def get_video_to_video_latent(input_video_path, video_length, sample_size, fps=N
 
     input_video = torch.from_numpy(np.array(input_video))[:video_length]
     input_video = input_video.permute([3, 0, 1, 2]).float() / 255  # (c, t, h, w)
-    input_video = F.interpolate(input_video, sample_size, mode='area').unsqueeze(0)  # (1, c, t, h, w)
+    input_video = F.interpolate(input_video, sample_size, mode="area").unsqueeze(0)  # (1, c, t, h, w)
 
     if validation_video_mask is not None:
         if (
-            validation_video_mask.endswith(".jpg") or
-            validation_video_mask.endswith(".jpeg") or
-            validation_video_mask.endswith(".png")
-            ):
-            validation_video_mask = Image.open(validation_video_mask).convert('L').resize((sample_size[1], sample_size[0]))
+            validation_video_mask.endswith(".jpg")
+            or validation_video_mask.endswith(".jpeg")
+            or validation_video_mask.endswith(".png")
+        ):
+            validation_video_mask = (
+                Image.open(validation_video_mask).convert("L").resize((sample_size[1], sample_size[0]))
+            )
             input_video_mask = np.where(np.array(validation_video_mask) < 240, 0, 255)
-            
-            input_video_mask = torch.from_numpy(np.array(input_video_mask)).unsqueeze(0).unsqueeze(-1).permute([3, 0, 1, 2]).unsqueeze(0)
+
+            input_video_mask = (
+                torch.from_numpy(np.array(input_video_mask))
+                .unsqueeze(0)
+                .unsqueeze(-1)
+                .permute([3, 0, 1, 2])
+                .unsqueeze(0)
+            )
             input_video_mask = torch.tile(input_video_mask, [1, 1, input_video.size()[2], 1, 1])
             input_video_mask = input_video_mask.to(input_video.device, input_video.dtype)
         elif validation_video_mask.endswith(".mp4"):
             validation_video_mask = media.read_video(validation_video_mask)[:video_length]
             if len(validation_video_mask.shape) == 4:  # (t, h, w, c)
-                validation_video_mask = validation_video_mask[..., 0] # (t, h, w)
+                validation_video_mask = validation_video_mask[..., 0]  # (t, h, w)
             input_video_mask = torch.from_numpy(validation_video_mask).unsqueeze(0)  # (1, t, h, w)
-            input_video_mask = F.interpolate(input_video_mask.float(), sample_size, mode='area')
+            input_video_mask = F.interpolate(input_video_mask.float(), sample_size, mode="area")
             input_video_mask = torch.where(input_video_mask < 240, 0, 255).unsqueeze(0)  # (1, 1, t, h, w)
 
             input_video_mask = dilate_video_mask(input_video_mask)
@@ -270,10 +331,12 @@ def get_video_to_video_latent(input_video_path, video_length, sample_size, fps=N
 def read_mask_video_binary(mask_path, sample_size, video_length, dilate_width=11):
     video_mask = media.read_video(mask_path)[:video_length]
     if len(video_mask.shape) == 4:  # (t, h, w, c)
-        video_mask = video_mask[..., 0] # (t, h, w)
+        video_mask = video_mask[..., 0]  # (t, h, w)
     video_mask = torch.from_numpy(video_mask).unsqueeze(0)  # (1, t, h, w)
-    video_mask = F.interpolate(video_mask.float(), sample_size, mode='area')
+    # print(f"[read_mask_video_binary]: video_mask.shape: {video_mask.shape}")
+    video_mask = F.interpolate(video_mask.float(), sample_size, mode="area")
     video_mask = torch.where(video_mask < 240, 0, 255).unsqueeze(0)  # (1, 1, t, h, w)
+    # print(f"[read_mask_video_binary]: video_mask.shape: {video_mask.shape}")
     if dilate_width > 0:
         video_mask = dilate_video_mask(video_mask, width=dilate_width)
     return video_mask
@@ -290,7 +353,7 @@ def temporal_padding(video, min_length=85, max_length=197, dim=2):
     target_length = min(min_len, max_length)
     target_length = max(min_length, target_length)
 
-    logger.debug(f'video size: {video.shape}')
+    logger.debug(f"video size: {video.shape}")
     if dim == 0:
         video = video[:target_length]
     elif dim == 1:
@@ -301,7 +364,7 @@ def temporal_padding(video, min_length=85, max_length=197, dim=2):
         video = video[:, :, :, :target_length]
     else:
         raise NotImplementedError
-    logger.debug(f'making video length: {target_length}, padding length: {target_length - length}')
+    logger.debug(f"making video length: {target_length}, padding length: {target_length - length}")
     while video.size(dim) < target_length:
         video_flipped = torch.flip(video, [dim])
         video = torch.cat([video, video_flipped], dim=dim)
@@ -315,32 +378,34 @@ def temporal_padding(video, min_length=85, max_length=197, dim=2):
             video = video[:, :, :, :target_length]
         else:
             raise NotImplementedError
-    logger.debug(f'return video size: {video.shape}')
+    logger.debug(f"return video size: {video.shape}")
     return video
 
 
-def get_video_mask_input(
-        input_video_name,
-        sample_size,
-        keep_fg_ids=[-1],
-        max_video_length=49,
-        temporal_window_size=49,
-        data_rootdir="datasets/test/",
-        use_trimask=False,
-        use_fixed_bbox=False,
-        dilate_width=11,
-        apply_temporal_padding=True,
-    ): 
-    input_video_path = os.path.join(data_rootdir, input_video_name, "input_video.mp4")
-    mask_paths = sorted(list(glob.glob(os.path.join(data_rootdir, input_video_name, 'mask_*.mp4'))))
-    prompt = json.load(open(os.path.join(data_rootdir, input_video_name, "prompt.json")))['bg']
-    
+def get_video_mask_input_v2(
+    input_data_dict,
+    sample_size,
+    keep_fg_ids=[-1],
+    max_video_length=49,
+    temporal_window_size=49,
+    data_rootdir="datasets/test/",
+    use_trimask=False,
+    use_fixed_bbox=False,
+    dilate_width=11,
+    apply_temporal_padding=True,
+):
+    input_video_path = input_data_dict["input_video_path"]
+    mask_paths = input_data_dict["mask_path_list"]
+    prompt = input_data_dict["background_prompt"]
+
     input_video = media.read_video(input_video_path)
     clip_image = Image.fromarray(np.array(input_video[0]))
 
     input_video = torch.from_numpy(np.array(input_video))[:max_video_length]
     input_video = input_video.permute([3, 0, 1, 2]).float() / 255  # (c, t, h, w)
-    input_video = F.interpolate(input_video, sample_size, mode='area').unsqueeze(0)  # (1, c, t, h, w)
+    logger.debug(f"[get_video_mask_input]: before F.interpolate: input_video.shape: {input_video.shape}")
+    input_video = F.interpolate(input_video, sample_size, mode="area").unsqueeze(0)  # (1, c, t, h, w)
+    logger.debug(f"[get_video_mask_input]: after F.interpolate:  input_video.shape: {input_video.shape}")
 
     masks_to_remove = []
     masks_to_keep = []
@@ -359,7 +424,104 @@ def get_video_mask_input(
                 else:
                     input_mask = torch.where(mask_i > 127, 255, input_mask)
             if input_mask is not None:
-                input_mask = torch.where(input_mask > 127, 0, 127)  # mask region --> 0 (keep), background --> 127 (neutral)
+                input_mask = torch.where(
+                    input_mask > 127, 0, 127
+                )  # mask region --> 0 (keep), background --> 127 (neutral)
+
+        for mask_path in masks_to_remove:
+            mask_i = read_mask_video_binary(mask_path, sample_size, max_video_length, dilate_width=dilate_width)
+            if input_mask is None:
+                if use_trimask:
+                    input_mask = torch.where(mask_i > 127, 255, 127)
+                else:
+                    input_mask = mask_i
+            else:
+                input_mask = torch.where(mask_i > 127, 255, input_mask)
+
+    else:  # already has trimask video ready
+        trimask_paths = sorted(list(glob.glob(os.path.join(data_rootdir, input_video_name, "trimask_*.mp4"))))
+        if use_trimask and trimask_paths:
+            input_mask = torch.from_numpy(media.read_video(trimask_paths[0])).float()[:max_video_length]
+            if len(input_mask.shape) == 4:
+                input_mask = input_mask[..., 0]
+            input_mask = F.interpolate(input_mask.unsqueeze(0), sample_size, mode="area").unsqueeze(
+                0
+            )  # (1, 1, t, h, w)
+            input_mask = torch.where(input_mask > 192, 255, input_mask)
+            input_mask = torch.where((input_mask <= 192) * (input_mask >= 64), 128, input_mask)
+            input_mask = torch.where(input_mask < 64, 0, input_mask)
+            input_mask = 255 - input_mask
+        else:
+            logger.error(f"Masks not found in {os.path.join(data_rootdir, input_video_name)}")
+            sys.exit(1)
+
+    """
+    NOTE:
+    use_fixed_bbox = False
+    use_trimask = True
+    apply_temporal_padding = True
+    """
+    if use_fixed_bbox and not use_trimask:
+        logger.debug("Using fixed bbox")
+        input_mask = mask_to_fixed_bbox(input_mask)
+
+    input_mask = input_mask.to(input_video.device, input_video.dtype)
+    if apply_temporal_padding:
+        input_video_shape_before_padding = input_video.shape
+        input_video = temporal_padding(input_video, min_length=temporal_window_size, max_length=max_video_length)
+        input_mask = temporal_padding(input_mask, min_length=temporal_window_size, max_length=max_video_length)
+        logger.debug(f"[get_video_mask_input]: input_video_shape_before_padding: {input_video_shape_before_padding}")
+        logger.debug(f"[get_video_mask_input]: input_video_shape_after_padding: {input_video.shape}")
+    input_mask = input_mask / 255.0
+    logger.debug("dataloading mask", input_mask.min(), input_mask.max(), input_mask.dtype, input_mask.shape)
+    return input_video, input_mask, prompt, clip_image
+
+
+def get_video_mask_input(
+    input_video_name,
+    sample_size,
+    keep_fg_ids=[-1],
+    max_video_length=49,
+    temporal_window_size=49,
+    data_rootdir="datasets/test/",
+    use_trimask=False,
+    use_fixed_bbox=False,
+    dilate_width=11,
+    apply_temporal_padding=True,
+):
+    input_video_path = os.path.join(data_rootdir, input_video_name, "input_video.mp4")
+    mask_paths = sorted(list(glob.glob(os.path.join(data_rootdir, input_video_name, "mask_*.mp4"))))
+    prompt = json.load(open(os.path.join(data_rootdir, input_video_name, "prompt.json")))["bg"]
+
+    input_video = media.read_video(input_video_path)
+    clip_image = Image.fromarray(np.array(input_video[0]))
+
+    input_video = torch.from_numpy(np.array(input_video))[:max_video_length]
+    input_video = input_video.permute([3, 0, 1, 2]).float() / 255  # (c, t, h, w)
+    logger.debug(f"[get_video_mask_input]: before F.interpolate: input_video.shape: {input_video.shape}")
+    input_video = F.interpolate(input_video, sample_size, mode="area").unsqueeze(0)  # (1, c, t, h, w)
+    logger.debug(f"[get_video_mask_input]: after F.interpolate:  input_video.shape: {input_video.shape}")
+
+    masks_to_remove = []
+    masks_to_keep = []
+    if mask_paths:
+        for fg_id, mask_path in enumerate(mask_paths):
+            if -1 in keep_fg_ids or fg_id not in keep_fg_ids:
+                masks_to_remove.append(mask_path)
+            else:
+                masks_to_keep.append(mask_path)
+        input_mask = None
+        if use_trimask:
+            for mask_path in masks_to_keep:
+                mask_i = read_mask_video_binary(mask_path, sample_size, max_video_length, dilate_width=dilate_width)
+                if input_mask is None:
+                    input_mask = mask_i
+                else:
+                    input_mask = torch.where(mask_i > 127, 255, input_mask)
+            if input_mask is not None:
+                input_mask = torch.where(
+                    input_mask > 127, 0, 127
+                )  # mask region --> 0 (keep), background --> 127 (neutral)
 
         for mask_path in masks_to_remove:
             mask_i = read_mask_video_binary(mask_path, sample_size, max_video_length, dilate_width=dilate_width)
@@ -371,47 +533,59 @@ def get_video_mask_input(
             else:
                 input_mask = torch.where(mask_i > 127, 255, input_mask)
     else:  # already has trimask video ready
-        trimask_paths = sorted(list(glob.glob(os.path.join(data_rootdir, input_video_name, 'trimask_*.mp4'))))
+        trimask_paths = sorted(list(glob.glob(os.path.join(data_rootdir, input_video_name, "trimask_*.mp4"))))
         if use_trimask and trimask_paths:
             input_mask = torch.from_numpy(media.read_video(trimask_paths[0])).float()[:max_video_length]
-            if len(input_mask.shape) == 4: input_mask = input_mask[..., 0]
-            input_mask = F.interpolate(input_mask.unsqueeze(0), sample_size, mode='area').unsqueeze(0)  # (1, 1, t, h, w)
+            if len(input_mask.shape) == 4:
+                input_mask = input_mask[..., 0]
+            input_mask = F.interpolate(input_mask.unsqueeze(0), sample_size, mode="area").unsqueeze(
+                0
+            )  # (1, 1, t, h, w)
             input_mask = torch.where(input_mask > 192, 255, input_mask)
             input_mask = torch.where((input_mask <= 192) * (input_mask >= 64), 128, input_mask)
             input_mask = torch.where(input_mask < 64, 0, input_mask)
             input_mask = 255 - input_mask
         else:
-            logger.error(f'Masks not found in {os.path.join(data_rootdir, input_video_name)}')
+            logger.error(f"Masks not found in {os.path.join(data_rootdir, input_video_name)}")
             sys.exit(1)
 
+    """
+    NOTE:
+    use_fixed_bbox = False
+    use_trimask = True
+    apply_temporal_padding = True
+    """
     if use_fixed_bbox and not use_trimask:
-        logger.debug('Using fixed bbox')
+        logger.debug("Using fixed bbox")
         input_mask = mask_to_fixed_bbox(input_mask)
 
     input_mask = input_mask.to(input_video.device, input_video.dtype)
     if apply_temporal_padding:
+        input_video_shape_before_padding = input_video.shape
         input_video = temporal_padding(input_video, min_length=temporal_window_size, max_length=max_video_length)
         input_mask = temporal_padding(input_mask, min_length=temporal_window_size, max_length=max_video_length)
-    input_mask = input_mask / 255.
-    logger.debug('dataloading mask', input_mask.min(), input_mask.max(), input_mask.dtype, input_mask.shape)
+        logger.debug(f"[get_video_mask_input]: input_video_shape_before_padding: {input_video_shape_before_padding}")
+        logger.debug(f"[get_video_mask_input]: input_video_shape_after_padding: {input_video.shape}")
+    input_mask = input_mask / 255.0
+    logger.debug("dataloading mask", input_mask.min(), input_mask.max(), input_mask.dtype, input_mask.shape)
     return input_video, input_mask, prompt, clip_image
 
 
 def get_video_mask_validation(
-        input_video_name,
-        sample_size,
-        max_video_length=49,
-        temporal_window_size=49,
-        data_rootdir="datasets/test/",
-        use_trimask=False,
-        use_fixed_bbox=False,
-        dilate_width=11,
-        caption_path="datasets/vidgen1m/VidGen_1M_video_caption.json",
-    ):
-    caption_list = json.load(open(caption_path, 'r'))
+    input_video_name,
+    sample_size,
+    max_video_length=49,
+    temporal_window_size=49,
+    data_rootdir="datasets/test/",
+    use_trimask=False,
+    use_fixed_bbox=False,
+    dilate_width=11,
+    caption_path="datasets/vidgen1m/VidGen_1M_video_caption.json",
+):
+    caption_list = json.load(open(caption_path, "r"))
     prompt = None
     for caption_item in caption_list:
-        if caption_item["vid"] == input_video_name.split('.')[0]:
+        if caption_item["vid"] == input_video_name.split(".")[0]:
             prompt = caption_item["caption"]
             break
     assert prompt is not None
@@ -420,7 +594,7 @@ def get_video_mask_validation(
     input_video = media.read_video(input_video_path)
     input_video = torch.from_numpy(np.array(input_video))[:max_video_length]
     input_video = input_video.permute([3, 0, 1, 2]).float() / 255  # (c, t, h, w)
-    input_video = F.interpolate(input_video, sample_size, mode='area').unsqueeze(0)  # (1, c, t, h, w)
+    input_video = F.interpolate(input_video, sample_size, mode="area").unsqueeze(0)  # (1, c, t, h, w)
 
     input_video = temporal_padding(input_video, min_length=temporal_window_size, max_length=max_video_length)
     input_mask = get_random_mask((input_video.size(2), input_video.size(1), input_video.size(3), input_video.size(4)))
@@ -430,22 +604,22 @@ def get_video_mask_validation(
 
 
 def get_video(
-        input_video_path,
-        sample_size,
-        max_video_length=49,
-        temporal_window_size=49,
-    ):
+    input_video_path,
+    sample_size,
+    max_video_length=49,
+    temporal_window_size=49,
+):
     input_video = media.read_video(input_video_path)
     input_video = torch.from_numpy(np.array(input_video))[:max_video_length]
     input_video = input_video.permute([3, 0, 1, 2]).float() / 255  # (c, t, h, w)
-    input_video = F.interpolate(input_video, sample_size, mode='area').unsqueeze(0)  # (1, c, t, h, w)
+    input_video = F.interpolate(input_video, sample_size, mode="area").unsqueeze(0)  # (1, c, t, h, w)
 
     input_video = temporal_padding(input_video, min_length=temporal_window_size, max_length=max_video_length)
     return input_video
 
 
 def dilate_video_mask(video_mask, width=11):
-    
+
     is_tensor = torch.is_tensor(video_mask)
     if is_tensor:
         video_mask = video_mask[0, 0].numpy()  # (t, h, w)
@@ -472,7 +646,7 @@ def dilate_video_mask(video_mask, width=11):
 
 
 def erode_video_mask(video_mask, width=5):
-    
+
     is_tensor = torch.is_tensor(video_mask)
     if is_tensor:
         video_mask = video_mask[0, 0].numpy()  # (t, h, w)
@@ -514,10 +688,14 @@ def mask_to_bbox(video_mask):
     for mask in video_mask:
         bbox_mask = np.zeros_like(mask)
         t, b, l, r = 0, mask.shape[0] - 1, 0, mask.shape[1] - 1
-        while(mask[t].sum() == 0): t += 1
-        while(mask[b].sum() == 0): b -= 1
-        while(mask[:, l].sum() == 0): l += 1
-        while(mask[:, r].sum() == 0): r -= 1
+        while mask[t].sum() == 0:
+            t += 1
+        while mask[b].sum() == 0:
+            b -= 1
+        while mask[:, l].sum() == 0:
+            l += 1
+        while mask[:, r].sum() == 0:
+            r -= 1
         bbox_mask[t:b, l:r] = 255
         bbox_masks.append(bbox_mask)
     bbox_masks = np.stack(bbox_masks)
@@ -546,10 +724,14 @@ def mask_to_fixed_bbox(video_mask):
     mask = video_mask
     bbox_mask = np.zeros_like(mask)
     t, b, l, r = 0, mask.shape[1] - 1, 0, mask.shape[2] - 1
-    while(mask[:, t].sum() == 0): t += 1
-    while(mask[:, b].sum() == 0): b -= 1
-    while(mask[:, :, l].sum() == 0): l += 1
-    while(mask[:, :, r].sum() == 0): r -= 1
+    while mask[:, t].sum() == 0:
+        t += 1
+    while mask[:, b].sum() == 0:
+        b -= 1
+    while mask[:, :, l].sum() == 0:
+        l += 1
+    while mask[:, :, r].sum() == 0:
+        r -= 1
     bbox_mask[:, t:b, l:r] = 255
     # bbox_masks.append(bbox_mask)
     # bbox_masks = np.stack(bbox_masks)
@@ -565,13 +747,12 @@ def apply_colormap(video):
     if len(video.shape) == 4:
         video = video.mean(-1)
     if video.max() >= 2.0:
-        video = video.astype(float) / 255.
+        video = video.astype(float) / 255.0
 
     video_colored = []
-    cmap = matplotlib.colormaps['turbo']
+    cmap = matplotlib.colormaps["turbo"]
     for frame in video:
-        frame =  cmap(frame)[..., :3]
+        frame = cmap(frame)[..., :3]
         video_colored.append(frame)
     video_colored = np.stack(video_colored)
     return video_colored
-
