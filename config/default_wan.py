@@ -1,6 +1,7 @@
 import ml_collections
 import torch
 
+
 def get_config():
     config = ml_collections.ConfigDict()
     config.system = get_system_config()
@@ -21,11 +22,12 @@ def get_experiment_config():
     config.mask_to_vae = False
     return config
 
+
 def get_data_config():
     config = ml_collections.ConfigDict()
-    config.data_rootdir = 'examples'
+    config.data_rootdir = "examples"
 
-    config.sample_size = '480x832'
+    config.sample_size = "480x832"
     config.dilate_width = 11
     config.max_video_length = 197
     config.fps = 16
@@ -62,7 +64,7 @@ def get_system_config():
     config.weight_dtype = torch.bfloat16
     config.seed = 43
     config.allow_skipping_error = False
-    config.device = 'cuda'
+    config.device = "cuda"
     # GPU memory mode, which can be choosen in [model_full_load, model_cpu_offload, model_cpu_offload_and_qfloat8, sequential_cpu_offload].
     # model_full_load means that the entire model will be moved to the GPU.
 
@@ -84,7 +86,7 @@ def get_system_config():
     #### WAN2.1 ####
     # Temporal multidiffusion is not working with teacache.
     config.enable_teacache = False
-    # Recommended to be set between 0.05 and 0.20. A larger threshold can cache more steps, speeding up the inference process, 
+    # Recommended to be set between 0.05 and 0.20. A larger threshold can cache more steps, speeding up the inference process,
     # but it may cause slight differences between the generated content and the original content.
     config.teacache_threshold = 0.10
     # The number of steps to skip TeaCache at the beginning of the inference process, which can
